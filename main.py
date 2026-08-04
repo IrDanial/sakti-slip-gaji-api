@@ -7,7 +7,12 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from rapidocr_onnxruntime import RapidOCR
 
-app = FastAPI(title="Slip Gaji API")
+app = FastAPI(
+    title="Slip Gaji API",
+    description="API Untuk Mengekstraak Nominal Uang dalam Slip Gaji.",
+    version="1.1.0",
+    lifespan=lifespan
+)
 engine = RapidOCR() 
 
 # Define the expected JSON input structure
