@@ -5,3 +5,4 @@ pydantic
 numpy
 opencv-python-headless
 rapidocr-onnxruntime
+PyMuPDF

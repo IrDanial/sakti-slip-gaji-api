@@ -2,6 +2,7 @@ import cv2
 import re
 import numpy as np
 import httpx
+import fitz  # PyMuPDF
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from rapidocr_onnxruntime import RapidOCR
@@ -69,34 +70,59 @@ def process_receipt_image(img_bgr):
 @app.post("/extract-salary")
 async def extract_salary(request: ImageURLRequest):
     try:
-        # Fetch the image bytes from the Supabase signed URL asynchronously
         async with httpx.AsyncClient() as client:
             response = await client.get(request.url)
-            
-            # Ensure the request was successful
             response.raise_for_status()
 
-            # Verify it's actually an image (optional but recommended)
-            content_type = response.headers.get("Content-Type", "")
-            if not content_type.startswith("image/"):
-                raise HTTPException(status_code=400, detail="The URL provided does not point to a valid image file.")
-            
+            content_type = response.headers.get("Content-Type", "").lower()
             contents = response.content
 
-        # Decode the image directly from memory
-        nparr = np.frombuffer(contents, np.uint8)
-        img_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-        
-        if img_bgr is None:
-            raise HTTPException(status_code=400, detail="Could not decode the downloaded image.")
-            
+            # --- BRANCH 1: Handle Images ---
+            if content_type.startswith("image/"):
+                nparr = np.frombuffer(contents, np.uint8)
+                img_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+                
+                if img_bgr is None:
+                    raise HTTPException(status_code=400, detail="Could not decode the downloaded image.")
+
+            # --- BRANCH 2: Handle PDFs ---
+            elif content_type == "application/pdf":
+                # Load the PDF directly from the byte stream
+                doc = fitz.open(stream=contents, filetype="pdf")
+                
+                if doc.page_count == 0:
+                    raise HTTPException(status_code=400, detail="The PDF is empty.")
+                
+                # Grab the first page (Assuming salary slips are 1 page)
+                page = doc[0] 
+                
+                # Render the page to a pixmap (image) at 150 DPI for good OCR quality
+                pix = page.get_pixmap(dpi=150)
+                
+                # Convert the PyMuPDF pixmap to a NumPy array
+                img_np = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.h, pix.w, pix.n)
+                
+                # Convert RGB/RGBA to BGR format required by OpenCV & RapidOCR
+                if pix.n == 4: # Has alpha channel
+                    img_bgr = cv2.cvtColor(img_np, cv2.COLOR_RGBA2BGR)
+                else:          # Standard RGB
+                    img_bgr = cv2.cvtColor(img_np, cv2.COLOR_RGB2BGR)
+
+            # --- BRANCH 3: Unsupported Formats ---
+            else:
+                raise HTTPException(
+                    status_code=400, 
+                    detail=f"Unsupported file type: {content_type}. Please provide an image or PDF."
+                )
+
+        # Pass the resulting BGR image to your existing OCR pipeline
         return process_receipt_image(img_bgr)
         
     except httpx.RequestError as e:
-        raise HTTPException(status_code=400, detail=f"Network error while fetching the image: {str(e)}")
+        raise HTTPException(status_code=400, detail=f"Network error while fetching the file: {str(e)}")
     except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=f"Failed to fetch image. Status: {e.response.status_code}")
+        raise HTTPException(status_code=e.response.status_code, detail=f"Failed to fetch file. Status: {e.response.status_code}")
     except HTTPException:
-        raise  # Re-raise FastAPIs HTTPExceptions to prevent them from being caught by the generic Exception block
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"An internal error occurred: {str(e)}")
